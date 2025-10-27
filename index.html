@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
+<title>FreeFire-lite FINAL (3D)</title>
+<style>
+  html,body{height:100%;margin:0;background:#071426;overflow:hidden;font-family:Inter,system-ui,Arial;color:#e6eef8}
+  canvas{display:block}
+  #hud{position:fixed;left:12px;top:12px;z-index:100;background:rgba(0,0,0,0.45);padding:10px;border-radius:10px;color:#e6eef8;font-weight:600;min-width:220px}
+  #centerTip{position:fixed;left:50%;top:14px;transform:translateX(-50%);color:#bfe9f0;z-index:90}
+  .touchBtn{position:fixed;z-index:95;border-radius:50%;width:72px;height:72px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.06);color:#fff;font-weight:700;user-select:none}
+  #fireBtn{right:18px;bottom:120px;}
+  #reloadBtn{right:18px;bottom:38px;width:56px;height:56px;border-radius:12px;}
+  #joystickBase{left:18px;bottom:30px;width:140px;height:140px;border-radius:50%;background:rgba(255,255,255,0.03);display:flex;align-items:center;justify-content:center;z-index:94;touch-action:none}
+  #joystickKnob{width:56px;height:56px;border-radius:50%;background:rgba(255,255,255,0.08);transform:translate(0,0);transition:transform 0.08s}
+  @media (min-width:900px){ #joystickBase,#fireBtn{display:none;} }
+  button.small{background:#0ea5a4;border:0;padding:8px 10px;border-radius:8px;color:#022;cursor:pointer}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div style="display:flex;gap:8px"><button id="spawnBtn" class="small">Spawn Enemy</button><button id="saveBtn" class="small">Save HS</button></div>
+  <div style="margin-top:8px">HP: <span id="hp">100</span> • Ammo: <span id="ammo">30</span> • <span id="state">Ready</span></div>
+</div>
+<div id="centerTip">WASD bergerak • Klik/sentuh untuk tembak • R reload</div>
+
+<div id="joystickBase"><div id="joystickKnob"></div></div>
+<div id="fireBtn" class="touchBtn">FIRE</div>
+<div id="reloadBtn" class="touchBtn" id="reloadBtnTouch">R</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.165/build/three.module.js';
+
+// --- Basic setup ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7fb3d5);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', ()=> {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  recomputeJoystickBase();
+});
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 1000);
+camera.position.set(0,4,8);
+
+// lights
+const hemi = new THREE.HemisphereLight(0xcfeefb, 0x1a2933, 0.6); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff7e8, 1.0); sun.position.set(10,18,8); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-40; sun.shadow.camera.right=40; sun.shadow.camera.top=40; sun.shadow.camera.bottom=-40; sun.shadow.camera.far=100;
+scene.add(sun);
+
+// ground
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(220,220,16,16), new THREE.MeshStandardMaterial({color:0x4a7a3b}));
+ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
+
+// obstacles
+const obstacles = new THREE.Group(); scene.add(obstacles);
+function makeHouse(x,z){ const base=new THREE.Mesh(new THREE.BoxGeometry(4,2.6,4), new THREE.MeshStandardMaterial({color:0x9b7e6a})); base.position.set(x,1.3,z); base.castShadow=true; base.receiveShadow=true; const roof=new THREE.Mesh(new THREE.ConeGeometry(3.2,1.6,4), new THREE.MeshStandardMaterial({color:0x6b3f2a})); roof.position.set(x,3.0,z); roof.rotation.y=Math.PI/4; roof.castShadow=true; obstacles.add(base,roof); }
+function makeRock(x,z){ const r=new THREE.Mesh(new THREE.DodecahedronGeometry(0.9+Math.random()*1.6,0), new THREE.MeshStandardMaterial({color:0x676767,roughness:0.9})); r.position.set(x,0.5+Math.random()*0.4,z); r.castShadow=true; obstacles.add(r); }
+for(let i=0;i<8;i++){ makeHouse((Math.random()-0.5)*120,(Math.random()-0.5)*120); makeRock((Math.random()-0.5)*120,(Math.random()-0.5)*120); }
+
+// player
+const player = new THREE.Group(); player.position.set(0,0,0); scene.add(player);
+const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.6,0.8,1.6,12), new THREE.MeshStandardMaterial({color:0x2b6cb0}));
+torso.position.set(0,1.1,0); torso.castShadow=true; player.add(torso);
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.35,12,10), new THREE.MeshStandardMaterial({color:0xffd2b6}));
+head.position.set(0,2.05,0); head.castShadow=true; player.add(head);
+const rightHandPivot = new THREE.Object3D(); rightHandPivot.position.set(0.5,1.2,0.2); player.add(rightHandPivot);
+function createWeaponMesh(){ const g=new THREE.Group(); const body=new THREE.Mesh(new THREE.BoxGeometry(1.1,0.18,0.24), new THREE.MeshStandardMaterial({color:0x222222, metalness:0.6, roughness:0.4})); body.position.set(0,0,0); const stock=new THREE.Mesh(new THREE.BoxGeometry(0.5,0.12,0.28), new THREE.MeshStandardMaterial({color:0x333333})); stock.position.set(-0.65,0,0); const barrel=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,1.2,8), new THREE.MeshStandardMaterial({color:0x111111,metalness:0.8})); barrel.rotation.z=Math.PI/2; barrel.position.set(0.9,0,0); barrel.castShadow=true; const sight=new THREE.Mesh(new THREE.BoxGeometry(0.2,0.05,0.05), new THREE.MeshStandardMaterial({color:0x0a6b6b})); sight.position.set(0.1,0.09,0); g.add(body,stock,barrel,sight); return g; }
+const weapon = createWeaponMesh(); weapon.scale.set(0.9,0.9,0.9); rightHandPivot.add(weapon);
+
+// camera follow config
+const camOffset = new THREE.Vector3(0.0,2.2,6.0);
+function camFollowTarget(){ return new THREE.Vector3(player.position.x + camOffset.x, player.position.y + camOffset.y, player.position.z + camOffset.z); }
+
+// enemies
+const ENEMY_GROUP = new THREE.Group(); scene.add(ENEMY_GROUP);
+const enemies = [];
+function spawnEnemy(x=(Math.random()-0.5)*40, z=(Math.random()-0.5)*40){
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.9,1.7,0.6), new THREE.MeshStandardMaterial({color:0xcf3f3f}));
+  body.castShadow=true;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.28,10,8), new THREE.MeshStandardMaterial({color:0xffdbb6}));
+  head.position.set(0,0.95,0); body.add(head);
+  const wrapper = new THREE.Object3D(); wrapper.add(body); wrapper.position.set(x,0,z); wrapper.userData={};
+  wrapper.userData.applyDamage = null;
+  ENEMY_GROUP.add(wrapper);
+  const enemy = { wrapper, body, hp: 80 + Math.floor(Math.random()*40), state: 'idle', lastSeen:0, shootCooldown:performance.now()+800+Math.random()*1500 };
+  wrapper.userData.applyDamage = function(d){ enemy.hp -= d; body.material.color.set(0xffff66); setTimeout(()=> body.material.color.set(0xcf3f3f), 120); if(enemy.hp <= 0 && enemy.state !== 'dead'){ enemy.state='dead'; const fallStart=performance.now(); const ttl=1400; (function fallLoop(){ const t=performance.now()-fallStart; wrapper.rotation.x += 0.02; wrapper.position.y -= 0.01; if(t<ttl) requestAnimationFrame(fallLoop); else { ENEMY_GROUP.remove(wrapper); const idx=enemies.indexOf(enemy); if(idx>=0) enemies.splice(idx,1); } })(); } };
+  enemies.push(enemy); updateCounts(); return enemy;
+}
+for(let i=0;i<6;i++) spawnEnemy();
+
+// effects & projectiles
+const raycaster = new THREE.Raycaster();
+const activeTracers = []; const activeImpacts = [];
+const projectiles = [];
+let tracerDuration = 0.25;
+
+function spawnTracer(from,to){ const geom=new THREE.BufferGeometry().setFromPoints([from.clone(),to.clone()]); const mat=new THREE.LineBasicMaterial({color:0xffe59e}); const ln=new THREE.Line(geom,mat); ln.frustumCulled=false; scene.add(ln); activeTracers.push({obj:ln,life:tracerDuration}); }
+function spawnImpact(pos){ const s=new THREE.Mesh(new THREE.SphereGeometry(0.12,8,6), new THREE.MeshStandardMaterial({color:0xffaa4a, emissive:0xaa3300, emissiveIntensity:0.6})); s.position.copy(pos); scene.add(s); activeImpacts.push({obj:s,life:0.6}); }
+function spawnMuzzleFlash(pos){ const f=new THREE.PointLight(0xffb768,2.2,6); f.position.copy(pos); scene.add(f); setTimeout(()=> scene.remove(f), 80); }
+function spawnProjectile(from, dir, speed=200, dmg=30, owner='player'){ const geom=new THREE.SphereGeometry(0.06,8,6); const mat=new THREE.MeshStandardMaterial({color:owner==='player'?0xffe59e:0xff9a9a, emissive:0x111111}); const mesh=new THREE.Mesh(geom, mat); mesh.position.copy(from); mesh.userData={dir:dir.clone(),speed,dmg,owner}; scene.add(mesh); projectiles.push(mesh); return mesh; }
+
+// weapon & ammo
+let ammo = 30, clipSize = 30, reloadTime = 1100, isReloading=false;
+const stateEl = document.getElementById('state'), ammoEl = document.getElementById('ammo'), hpEl = document.getElementById('hp');
+function shoot(){ if(isReloading) return; if(ammo <= 0){ stateEl.textContent='No ammo'; playNoAmmo(); return; } ammo--; ammoEl.textContent = ammo; const localTip = new THREE.Vector3(1.5,0,0); const tipWorld = localTip.applyMatrix4(weapon.matrixWorld); spawnMuzzleFlash(tipWorld); const dir = new THREE.Vector3(); camera.getWorldDirection(dir); spawnProjectile(tipWorld, dir, 200, 30, 'player'); const far = tipWorld.clone().add(dir.clone().multiplyScalar(200)); spawnTracer(tipWorld, far); stateEl.textContent='Fired'; camera.position.add(dir.clone().multiplyScalar(-0.04)); setTimeout(()=> camera.position.lerp(camFollowTarget(), 0.2), 120); }
+function playNoAmmo(){ stateEl.textContent='Reload (R)'; const old = stateEl.style.color; stateEl.style.color = '#ffcc99'; setTimeout(()=> stateEl.style.color = old, 300); }
+function reload(){ if(isReloading || ammo === clipSize) return; isReloading = true; stateEl.textContent='Reloading...'; setTimeout(()=> { ammo = clipSize; ammoEl.textContent = ammo; isReloading = false; stateEl.textContent = 'Ready'; }, reloadTime); }
+document.addEventListener('keydown', (e)=>{ if(e.key.toLowerCase()==='r') reload(); });
+
+// player HP
+let playerHP = 100; hpEl.textContent = playerHP;
+function applyPlayerDamage(amount){ playerHP = Math.max(0, playerHP - Math.floor(amount)); hpEl.textContent = playerHP; document.body.style.background = 'rgba(155,10,10,0.12)'; setTimeout(()=> document.body.style.background = '', 140); if(playerHP === 0){ stateEl.textContent = 'K.O. — Respawn'; setTimeout(()=> { playerHP = 100; hpEl.textContent = playerHP; player.position.set(0,0,0); stateEl.textContent = 'Ready'; }, 1400); } }
+
+// LOS
+function canSeePlayerFrom(enemyPos){ const target = player.position.clone().add(new THREE.Vector3(0,1.2,0)); const dir = target.clone().sub(enemyPos); const dist = dir.length(); dir.normalize(); const rc = new THREE.Raycaster(enemyPos, dir, 0.1, dist); const hits = rc.intersectObjects(obstacles.children, true); return hits.length === 0; }
+
+// controls: joystick + keyboard + mouse
+const joystickBase = document.getElementById('joystickBase'), joystickKnob = document.getElementById('joystickKnob');
+let joystickActive=false, joystickBaseX=0, joystickBaseY=0, knobX=0, knobY=0, joyDX=0, joyDY=0;
+function recomputeJoystickBase(){ const rect = joystickBase.getBoundingClientRect(); joystickBaseX = rect.left + rect.width/2; joystickBaseY = rect.top + rect.height/2; joystickKnob.style.transform = 'translate(0px, 0px)'; knobX = joystickBaseX; knobY = joystickBaseY; joyDX = 0; joyDY = 0; }
+recomputeJoystickBase();
+function updateJoystickKnob(x,y){ knobX = x; knobY = y; const dx = (knobX - joystickBaseX), dy = (knobY - joystickBaseY); joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`; joyDX = dx / 56; joyDY = dy / 56; joyDX = Math.max(-1, Math.min(1, joyDX)); joyDY = Math.max(-1, Math.min(1, joyDY)); }
+joystickBase.addEventListener('touchstart', e=>{ e.preventDefault(); joystickActive=true; const t=e.changedTouches[0]; joystickBaseX=t.clientX; joystickBaseY=t.clientY; updateJoystickKnob(joystickBaseX, joystickBaseY); });
+joystickBase.addEventListener('touchmove', e=>{ e.preventDefault(); if(!joystickActive) return; const t=e.changedTouches[0]; let dx = t.clientX - joystickBaseX, dy = t.clientY - joystickBaseY; const max=56; const mag = Math.hypot(dx,dy); if(mag>max){ dx = dx/mag*max; dy = dy/mag*max; } updateJoystickKnob(joystickBaseX + dx, joystickBaseY + dy); });
+joystickBase.addEventListener('touchend', e=>{ joystickActive=false; joystickKnob.style.transform='translate(0px, 0px)'; joyDX = 0; joyDY = 0; knobX = joystickBaseX; knobY = joystickBaseY; });
+const fireBtn = document.getElementById('fireBtn'); fireBtn.addEventListener('touchstart', e=>{ e.preventDefault(); shoot(); }); fireBtn.addEventListener('mousedown', e=>{ e.preventDefault(); shoot(); });
+const reloadBtnTouch = document.getElementById('reloadBtnTouch'); reloadBtnTouch.addEventListener('click', reload); reloadBtnTouch.addEventListener('touchstart', e=>{ e.preventDefault(); reload(); });
+window.addEventListener('click', (e)=>{ const tag = e.target && (e.target.tagName || '').toLowerCase(); if(tag === 'button' || e.target.id === 'joystickKnob' || e.target.id === 'joystickBase' || e.target.classList.contains('touchBtn')) return; shoot(); });
+const keys = {}; window.addEventListener('keydown', e=> keys[e.key.toLowerCase()] = true); window.addEventListener('keyup', e=> keys[e.key.toLowerCase()] = false);
+
+// spawn & save buttons
+document.getElementById('spawnBtn').addEventListener('click', ()=> spawnEnemy((Math.random()-0.5)*60, (Math.random()-0.5)*60));
+document.getElementById('saveBtn').addEventListener('click', ()=> { localStorage.setItem('mfhs_final', String(Math.floor(Math.random()*999999))); alert('Saved HS (dummy)'); });
+
+// helpers
+function updateCounts(){ /* placeholder for UI counts if needed */ }
+
+// update loop
+const clock = new THREE.Clock();
+function update(delta){
+  // movement
+  const speed = 4.2 * delta;
+  let mvx = 0, mvz = 0;
+  if(Math.abs(joyDX) > 0.02 || Math.abs(joyDY) > 0.02){ mvx = joyDX; mvz = -joyDY; } else { if(keys['w']||keys['arrowup']) mvz -= 1; if(keys['s']||keys['arrowdown']) mvz += 1; if(keys['a']||keys['arrowleft']) mvx -= 1; if(keys['d']||keys['arrowright']) mvx += 1; }
+  if(Math.abs(mvx) > 0.001 || Math.abs(mvz) > 0.001){
+    const camForward = new THREE.Vector3(); camera.getWorldDirection(camForward); camForward.y = 0; camForward.normalize();
+    const camRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), camForward).normalize();
+    const worldMove = camRight.multiplyScalar(mvx).add(camForward.multiplyScalar(mvz)).normalize().multiplyScalar(speed);
+    player.position.add(worldMove);
+    const lookAt = player.position.clone().add(worldMove);
+    player.lookAt(lookAt.x, player.position.y, lookAt.z);
+  }
+
+  // camera follow
+  camera.position.lerp(camFollowTarget(), 0.12);
+  camera.lookAt(player.position.x, player.position.y + 1.4, player.position.z);
+
+  // projectiles
+  for(let i=projectiles.length-1;i>=0;i--){
+    const p = projectiles[i];
+    p.position.add(p.userData.dir.clone().multiplyScalar(p.userData.speed * delta));
+    // collisions with enemies
+    for(let j=enemies.length-1;j>=0;j--){
+      const en = enemies[j];
+      const d = p.position.distanceTo(en.wrapper.position.clone().add(new THREE.Vector3(0,1.2,0)));
+      if(d < 0.9 && p.userData.owner === 'player'){
+        en.wrapper.userData.applyDamage(p.userData.dmg);
+        spawnImpact(p.position);
+        scene.remove(p);
+        projectiles.splice(i,1);
+        break;
+      }
+    }
+    if(p.position.length() > 1000){ scene.remove(p); projectiles.splice(i,1); }
+  }
+
+  // tracer & impact lifetime
+  for(let i=activeTracers.length-1;i>=0;i--){ activeTracers[i].life -= delta; if(activeTracers[i].life <= 0){ scene.remove(activeTracers[i].obj); activeTracers.splice(i,1); } }
+  for(let i=activeImpacts.length-1;i>=0;i--){ activeImpacts[i].life -= delta; activeImpacts[i].obj.material.emissiveIntensity *= 0.96; if(activeImpacts[i].life <= 0){ scene.remove(activeImpacts[i].obj); activeImpacts.splice(i,1); } }
+
+  // AI
+  const now = performance.now();
+  enemies.forEach(en=>{
+    if(en.state === 'dead') return;
+    const m = en.wrapper;
+    const toPlayer = new THREE.Vector3().subVectors(player.position, m.position);
+    const dist = toPlayer.length();
+    if(dist < 22 && canSeePlayerFrom(m.position)){
+      en.state = 'chase';
+      const dir = toPlayer.clone().setY(0).normalize();
+      const moveStep = dir.multiplyScalar(0.9 * delta * 60 * 0.02);
+      m.position.add(moveStep);
+      m.lookAt(player.position.x, m.position.y, player.position.z);
+      if(dist < 12 && now > en.shootCooldown){
+        en.shootCooldown = now + 900 + Math.random()*900;
+        const from = m.position.clone().add(new THREE.Vector3(0,1.6,0));
+        const dirToPlayer = new THREE.Vector3().subVectors(player.position.clone().add(new THREE.Vector3(0,1.4,0)), from).normalize();
+        dirToPlayer.x += (Math.random()-0.5)*0.12; dirToPlayer.y += (Math.random()-0.5)*0.06; dirToPlayer.normalize();
+        spawnProjectile(from, dirToPlayer, 140, 8, 'enemy');
+        const far = from.clone().add(dirToPlayer.clone().multiplyScalar(200));
+        spawnTracer(from, far);
+        const toCenter = new THREE.Vector3().subVectors(player.position.clone().add(new THREE.Vector3(0,1.2,0)), from);
+        const proj = toCenter.dot(dirToPlayer);
+        const closest = from.clone().add(dirToPlayer.clone().multiplyScalar(proj));
+        const d = closest.distanceTo(player.position.clone().add(new THREE.Vector3(0,1.2,0)));
+        if(d < 0.9 && proj > 0){ applyPlayerDamage(8 + Math.random()*6); spawnImpact(closest); }
+      }
+    } else {
+      en.state = 'idle';
+      if(Math.random() < 0.002) m.position.add(new THREE.Vector3((Math.random()-0.5)*2, 0, (Math.random()-0.5)*2));
+    }
+  });
+}
+
+function animate(){ requestAnimationFrame(animate); const delta = clock.getDelta(); update(delta); renderer.render(scene, camera); }
+const clock = new THREE.Clock();
+animate();
+
+// UI initial
+ammoEl.textContent = ammo; stateEl.textContent = 'Ready';
+
+console.log('FreeFire-lite FINAL: ready. Serve via local HTTP server (python -m http.server).');
+</script>
+</body>
+</html>
